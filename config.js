@@ -12,4 +12,12 @@
 //   messagingSenderId: "1234567890",
 //   appId: "1:1234567890:web:abc123"
 // };
-window.FIREBASE_CONFIG = null;
+window.FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBJix3ZDZLyCKrkOAW5FeZ35xSX3bKFhqM",
+  authDomain: "own-game-e7452.firebaseapp.com",
+  databaseURL: "https://own-game-e7452-default-rtdb.firebaseio.com",
+  projectId: "own-game-e7452",
+  storageBucket: "own-game-e7452.firebasestorage.app",
+  messagingSenderId: "144519349498",
+  appId: "1:144519349498:web:6293fcf660dfedd423b543"
+};
