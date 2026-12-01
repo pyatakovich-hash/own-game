@@ -334,6 +334,7 @@ button.b-cell:hover { transform: translateY(-2px); background: color-mix(in srgb
 .b-cell.played { background: #ECEEE6; color: #B9BEC8; box-shadow: none; }
 .b-cell.current { background: var(--c); color: var(--c-ink); box-shadow: 0 0 0 4px #fff, 0 0 0 7px var(--c); }
 .b-mark { position: absolute; top: 8px; right: 9px; font-size: 15px; color: var(--navy); opacity: .7; }
+.b-short { display: none; }
 .b-cell.played .b-mark { opacity: .35; }
 
 /* вопрос у ведущего */
@@ -386,6 +387,14 @@ button.b-cell:hover { transform: translateY(-2px); background: color-mix(in srgb
   .b-cell { border-radius: 14px; font-size: 18px; aspect-ratio: 1.2; }
   .ans { grid-template-columns: 1fr; }
   .ans-grade { justify-items: start; min-width: 0; }
+}
+@media (max-width: 600px) {
+  .board { gap: 5px; }
+  .b-head { min-height: 44px; font-size: 10px; padding: 4px 2px; border-radius: 12px; overflow-wrap: normal; }
+  .b-full { display: none; }
+  .b-short { display: inline; }
+  .b-cell { font-size: 16px; border-radius: 12px; aspect-ratio: 1.05; }
+  .b-mark { top: 2px; right: 3px; font-size: 10px; }
 }
 
 /* ================= ЭКРАН ================= */

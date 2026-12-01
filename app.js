@@ -676,7 +676,7 @@
     const played = S.state.played || {};
     const cur = current();
     let h = `<div class="board" style="--cols:${QUIZ.categories.length}">`;
-    QUIZ.categories.forEach((cat, ci) => { h += `<div class="b-head t-${cat.color || COLORS[ci % 6]}"><span>${esc(cat.name)}</span></div>`; });
+    QUIZ.categories.forEach((cat, ci) => { h += `<div class="b-head t-${cat.color || COLORS[ci % 6]}" title="${esc(cat.name)}"><span class="b-full">${esc(cat.name)}</span><span class="b-short">${esc(cat.short || cat.name)}</span></div>`; });
     for (let qi = 0; qi < ROWS; qi++) {
       QUIZ.categories.forEach((cat, ci) => {
         const q = QS[`c${ci}-${(qi + 1) * 100}`];
