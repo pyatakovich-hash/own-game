@@ -684,6 +684,7 @@
         ${logo('ad-logo')}
         <div class="ad-title"><b>${T(QUIZ.title)}</b><span>ведущий</span></div>
         <nav class="ad-nav" aria-label="Управление">
+          <span class="nav-slot" data-p="rulesbtn"></span>
           <a class="btn btn-ghost" href="#screen" target="_blank" rel="noopener">${I.monitor}<span>Экран</span></a>
           <button class="btn btn-ghost" type="button" data-act="copy">${I.link}<span>Ссылка для игроков</span></button>
           <details class="menu"><summary class="btn btn-ghost" aria-label="Ещё">${I.more}</summary><div class="menu-pop" data-p="menu"></div></details>
@@ -810,6 +811,7 @@
     put('tlist', playerRowsHtml());
     put('joinurl', esc(shortUrl()));
     root.querySelectorAll('[data-p="joinurl"]').forEach((a) => { a.href = joinUrl(); });
+    put('rulesbtn', `<button class="btn ${st.rules ? 'btn-lime' : 'btn-ghost'}" type="button" data-act="showrules" aria-pressed="${st.rules ? 'true' : 'false'}" title="Показать правила игры на экране для проектора">${I.book}<span>${st.rules ? 'Убрать правила' : 'Правила на экран'}</span></button>`);
     put('menu', `${st.ended
       ? `<button type="button" data-act="resume">${I.play}<span>Продолжить игру</span></button>`
       : `<button type="button" data-act="end">${I.trophy}<span>Завершить игру и показать рейтинг</span></button>`}
@@ -913,7 +915,7 @@
   async function openQuestion(id) {
     if ((S.state.played || {})[id] && !window.confirm('Этот кейс уже сыгран. Открыть его снова?')) return;
     const mode = modeOf(id);
-    const upd = { 'state/current': { id, mode, open: !isTargeted(mode), startedAt: store.TS } };
+    const upd = { 'state/current': { id, mode, open: !isTargeted(mode), startedAt: store.TS }, 'state/rules': null };
     if (mode === 'auction') upd[`bids/${id}`] = null; // торги каждый раз начинаются заново
     await store.update(upd);
   }
@@ -953,16 +955,40 @@
   }
 
   // ================= ЭКРАН =================
+  // правила на экране: ведущий включает их для всех экранов, кнопка в углу экрана переключает только этот экран
+  let screenRules = null, rulesSeen;
+  function screenShowsRules() {
+    const g = !!S.state.rules;
+    if (g !== rulesSeen) { rulesSeen = g; screenRules = null; }
+    return screenRules !== null ? screenRules : g;
+  }
+  const scRulesBtn = (on) => `<button class="sc-rules-btn" type="button" data-act="screenrules">${on ? I.x : I.book}<span>${on ? 'Закрыть правила' : 'Правила'}</span></button>`;
+  function rulesScreenHtml() {
+    return `<div class="sc sc-rules">
+        <header class="sc-rules-head enter">${logo('sc-logo')}<h1>Правила игры</h1></header>
+        <ol class="sc-rules-grid">${QUIZ.rules.map((r, i) => `<li class="t-${COLORS[i % 6]}" style="animation-delay:${0.05 + i * 0.06}s">
+            <span class="rule-num">${blob()}<b>${i + 1}</b></span>
+            <div><h2>${esc(r.title)}</h2><p>${T(r.text)}</p></div></li>`).join('')}</ol>
+        <div class="sc-rules-join enter"><div class="qr" data-p="qr"></div><span>Подключайтесь с телефона: <b data-p="url"></b></span></div>
+        ${scRulesBtn(true)}
+      </div>`;
+  }
   function renderScreen() {
     if (!S.loaded.state || !S.loaded.players) { mount('s:wait', loadingHtml()); return; }
     const st = S.state;
     const cur = current();
+    if (screenShowsRules()) {
+      if (mount('s:rules', rulesScreenHtml())) put('qr', qrSvg(joinUrl()));
+      put('url', esc(shortUrl()));
+      return;
+    }
     if (st.ended) {
       mount('s:ended', `<div class="sc sc-end">
           ${logo('sc-logo')}
           <h1 class="enter">Итоговый рейтинг</h1>
           <div class="podium" data-p="podium"></div>
           <ol class="lb lb-screen" data-p="lb"></ol>
+          ${scRulesBtn(false)}
         </div>`);
     } else if (!cur) {
       if (mount('s:lobby', `<div class="sc sc-lobby">
@@ -975,6 +1001,7 @@
             <ol class="lb lb-screen" data-p="lb"></ol>
           </section>
           <section class="sc-board enter" style="animation-delay:.08s"><div data-p="board"></div></section>
+          ${scRulesBtn(false)}
         </div>`)) put('qr', qrSvg(joinUrl()));
     } else {
       const q = QS[cur.id];
@@ -987,6 +1014,7 @@
             <div class="sc-status" data-p="status"></div>
           </section>
           <section class="sc-art">${art(q, q.value ? String(q.value) : 'Финал')}</section>
+          ${scRulesBtn(false)}
         </div>`);
     }
     patchScreen(cur);
@@ -1037,6 +1065,8 @@
   // ---------- события ----------
   const ACTIONS = {
     rules: () => openRules(),
+    showrules: () => store.set('state/rules', S.state.rules ? null : true).catch(fail),
+    screenrules: () => { screenRules = !screenShowsRules(); changed(); },
     leave: () => {
       const p = S.players[S.uid];
       if (!p || !window.confirm('Изменить имя? Баллы сохранятся.')) return;
@@ -1067,7 +1097,7 @@
       if (!window.confirm(`Убрать «${playerName(b.dataset.uid)}» из игры? Если он зайдёт снова с того же телефона, баллы вернутся.`)) return;
       store.remove(`players/${b.dataset.uid}`).catch(fail);
     },
-    end: () => { closeMenu(); store.update({ 'state/current': null, 'state/ended': true }).catch(fail); },
+    end: () => { closeMenu(); store.update({ 'state/current': null, 'state/ended': true, 'state/rules': null }).catch(fail); },
     resume: () => { closeMenu(); store.set('state/ended', null).catch(fail); },
     reset: () => {
       closeMenu();
@@ -1112,6 +1142,7 @@
     patchStatus(f);
   });
   window.addEventListener('hashchange', () => location.reload());
+  if (ROUTE === 'screen') document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && screenShowsRules()) { screenRules = false; changed(); } });
 
   // ---------- запуск ----------
   async function boot() {
