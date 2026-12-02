@@ -1,4 +1,4 @@
-/* Своя игра волонтёра — онлайн-версия для команд.
+/* Своя игра волонтёра — онлайн-версия, каждый играет сам за себя.
  * Страницы: игрок (адрес сайта), ведущий (#admin), экран для проектора (#screen).
  * Данные — Firebase Realtime Database (настройки в config.js). Без настроек — демо-режим в одном браузере. */
 (() => {
@@ -16,9 +16,9 @@
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   function nb(t) { // неразрывные пробелы: тире не уезжает в начало строки, предлоги не висят
     t = String(t == null ? '' : t);
-    t = t.replace(/ — /g, ' — ').replace(/(\d) (?=[^\s—])/g, '$1 ').replace(/№ ?(\d)/g, '№ $1');
+    t = t.replace(/ — /g, ' — ').replace(/(\d) (?=[^\s—])/g, '$1 ').replace(/№ ?(\d)/g, '№ $1');
     let prev;
-    do { prev = t; t = t.replace(/(^|[\s «(])([А-Яа-яЁё]{1,2}) /g, '$1$2 '); } while (t !== prev);
+    do { prev = t; t = t.replace(/(^|[\s «(])([А-Яа-яЁё]{1,2}) /g, '$1$2 '); } while (t !== prev);
     return t;
   }
   const T = (s) => esc(nb(s));
@@ -31,14 +31,14 @@
   const num = (n) => (n < 0 ? '−' : '') + Math.abs(n);
   const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
   const bally = (n) => plural(n, 'балл', 'балла', 'баллов');
-  const people = (n) => `${n} ${plural(n, 'участник', 'участника', 'участников')}`;
+  const people = (n) => `${n} ${plural(n, 'игрок', 'игрока', 'игроков')}`;
   const clock = (ts) => (typeof ts === 'number' ? new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '');
   const joinUrl = () => location.href.split('#')[0].split('?')[0];
   const shortUrl = () => joinUrl().replace(/^https?:\/\//, '').replace(/index\.html$/, '').replace(/\/$/, '');
   const errText = (e) => String((e && (e.code || '')) + ' ' + ((e && e.message) || e || ''));
   const denied = (e) => /PERMISSION_DENIED|permission/i.test(errText(e));
 
-  // ---------- вопросы и команды ----------
+  // ---------- вопросы ----------
   const OBJ = ['violin', 'pointe', 'bust', 'capital'];
   const OBJ_ALT = { violin: 'Скрипка', pointe: 'Пуанты', bust: 'Гипсовая голова', capital: 'Гипсовая капитель' };
   const SPECIAL = { cat: 'Кот в мешке', auction: 'Аукцион', final: 'Финал' };
@@ -62,11 +62,13 @@
   const modeOf = (id) => (QS[id] && QS[id].special) || 'normal';
   const isTargeted = (mode) => mode === 'cat' || mode === 'auction';
 
-  const TEAM_COLORS = ['lime', 'lightblue', 'green', 'purple', 'mauve', 'navy'];
-  const TEAM_DEFS = (QUIZ.teams || [1, 2, 3, 4, 5].map((n) => 'Команда ' + n)).map((t, i) => {
-    const o = typeof t === 'string' ? { name: t } : t;
-    return { tid: 't' + (i + 1), name: o.name, color: o.color || TEAM_COLORS[i % TEAM_COLORS.length] };
-  });
+  // у каждого игрока свой цвет пятна — постоянный, считается из его id
+  const PCOLORS = ['lime', 'lightblue', 'green', 'purple', 'mauve', 'navy'];
+  function pcolor(uid) {
+    let h = 0;
+    for (const ch of String(uid)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return PCOLORS[h % PCOLORS.length];
+  }
 
   // ---------- хранилище: демо ----------
   const parts = (p) => String(p).split('/').filter(Boolean);
@@ -204,48 +206,47 @@
     return 'Что-то пошло не так: ' + t.trim();
   }
   const withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms))]);
-
   // ---------- состояние ----------
   const S = {
-    uid: null, state: {}, teams: {}, players: {}, grades: {}, answered: {}, answers: {}, mine: null,
-    loaded: {}, connected: true, isAdmin: false, adminChecked: false, dbError: '', openTeams: new Set(),
+    uid: null, state: {}, players: {}, grades: {}, answered: {}, answers: {}, bids: {}, mine: null,
+    loaded: {}, connected: true, isAdmin: false, adminChecked: false, dbError: '', prevName: '',
   };
   let store = null;
   let timer = 0;
   const changed = () => { if (!timer) timer = setTimeout(() => { timer = 0; render(); }, 0); };
 
-  const teams = () => TEAM_DEFS.map((t) => ({ ...t, name: (S.teams[t.tid] && S.teams[t.tid].name) || t.name }));
-  const teamOf = (tid) => teams().find((t) => t.tid === tid) || { tid, name: 'Команда', color: 'navy' };
-  const teamName = (tid) => teamOf(tid).name;
   const playerName = (uid) => (S.players[uid] && S.players[uid].name) || 'Игрок';
-  const membersOf = (tid) => Object.entries(S.players).filter(([, p]) => p && p.team === tid)
-    .map(([uid, p]) => ({ uid, name: p.name || 'Игрок' })).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
-  const myTeam = () => (S.players[S.uid] && S.players[S.uid].team) || null;
+  const byName = (a, b) => playerName(a).localeCompare(playerName(b), 'ru');
+  const playerIds = () => Object.keys(S.players).filter((uid) => S.players[uid] && S.players[uid].name).sort(byName);
   function totals() {
     const t = {};
-    for (const d of TEAM_DEFS) t[d.tid] = 0;
+    for (const uid of Object.keys(S.players)) t[uid] = 0;
     for (const q of Object.keys(S.grades)) {
       const g = S.grades[q];
-      if (g && typeof g === 'object') for (const tid of Object.keys(g)) if (tid in t) t[tid] += Number(g[tid]) || 0;
+      if (g && typeof g === 'object') for (const uid of Object.keys(g)) if (uid in t) t[uid] += Number(g[uid]) || 0;
     }
     return t;
   }
-  function ranking(all) { // команды по убыванию баллов; пустые команды без баллов не показываем
+  const scoreOf = (uid) => totals()[uid] || 0;
+  function ranking() { // игроки по убыванию баллов, при равенстве — по имени
     const t = totals();
-    const list = teams().map((d) => ({ ...d, score: t[d.tid] || 0, members: membersOf(d.tid).length }))
-      .filter((r) => all || r.members > 0 || r.score !== 0);
-    list.sort((a, b) => b.score - a.score || a.tid.localeCompare(b.tid));
+    const list = playerIds().map((uid) => ({ uid, name: playerName(uid), color: pcolor(uid), score: t[uid] || 0 }));
+    list.sort((a, b) => b.score - a.score || a.name.localeCompare(b.name, 'ru'));
     let place = 0, prev = null;
     list.forEach((r, i) => { if (r.score !== prev) { place = i + 1; prev = r.score; } r.place = place; });
     return list;
   }
-  const activeTeams = () => teams().filter((t) => membersOf(t.tid).length > 0);
   const current = () => (S.state.current && QS[S.state.current.id] ? S.state.current : null);
   const curMode = (cur) => (cur && (cur.mode || modeOf(cur.id))) || 'normal';
+  function bidsOf(id) { // ставки аукциона по убыванию
+    const b = (S.bids && S.bids[id]) || {};
+    return Object.entries(b).filter(([uid, v]) => typeof v === 'number' && S.players[uid])
+      .map(([uid, v]) => ({ uid, v })).sort((x, y) => y.v - x.v || byName(x.uid, y.uid));
+  }
 
   // ---------- общие куски разметки ----------
   const blob = (cls = '') => `<svg class="blob ${cls}" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><path d="${BLOB}"/></svg>`;
-  const tdot = (tid) => `<span class="tdot t-${teamOf(tid).color}">${blob()}</span>`;
+  const pdot = (uid) => `<span class="tdot t-${pcolor(uid)}">${blob()}</span>`;
   const logo = (cls) => `<img class="${cls}" src="assets/logo.webp" alt="Московские школы искусств" width="640" height="260">`;
   function art(q, label) {
     return `<div class="art t-${q.color}" style="--rot:${q.rot}deg">
@@ -266,12 +267,21 @@
       <p class="case-q">${T(q.question)}</p>
     </article>`;
   }
-  function lbRows(list, mine) {
-    if (!list.length) return '<li class="lb-empty">Команды пока пустые</li>';
-    return list.map((r) => `<li class="lb-row${r.tid === mine ? ' is-me' : ''}${r.place === 1 && r.score > 0 ? ' top' : ''}">
-        <span class="lb-place">${r.place}</span>
-        <span class="lb-name">${tdot(r.tid)}<span><b>${esc(r.name)}</b><small>${people(r.members)}</small></span></span>
-        <span class="lb-score">${num(r.score)}</span></li>`).join('');
+  const lbRow = (r, mine) => `<li class="lb-row${r.uid === mine ? ' is-me' : ''}${r.place === 1 && r.score > 0 ? ' top' : ''}">
+      <span class="lb-place">${r.place}</span>
+      <span class="lb-name">${pdot(r.uid)}<span><b>${esc(r.name)}</b></span></span>
+      <span class="lb-score">${num(r.score)}</span></li>`;
+  function lbRows(list, mine, limit = Infinity) { // длинный рейтинг обрезаем, но свою строку показываем всегда
+    if (!list.length) return '<li class="lb-empty">Игроков пока нет</li>';
+    let html = list.slice(0, limit).map((r) => lbRow(r, mine)).join('');
+    if (list.length > limit) {
+      const me = list.findIndex((r) => r.uid === mine);
+      if (me >= limit) {
+        html += '<li class="lb-gap">···</li>' + lbRow(list[me], mine);
+        if (list.length > me + 1) html += `<li class="lb-more">и ещё ${people(list.length - me - 1)}</li>`;
+      } else html += `<li class="lb-more">и ещё ${people(list.length - limit)}</li>`;
+    }
+    return html;
   }
   function qrSvg(text) {
     try {
@@ -335,13 +345,11 @@
     root.innerHTML = `<div class="center-screen"><div class="card fatal">${logo('fatal-logo')}<h1>Не получилось подключиться</h1><p>${esc(msg)}</p>
       <button class="btn btn-primary" type="button" onclick="location.reload()">Обновить страницу</button></div></div>`;
   }
-
   // ================= ИГРОК =================
   let mineOff = null, mineFor = null;
-  function watchMine() { // ответ своей команды на текущий кейс
+  function watchMine() { // свой ответ на текущий кейс
     const cur = current();
-    const tid = myTeam();
-    const key = cur && tid ? cur.id + '/' + tid : null;
+    const key = cur && S.players[S.uid] ? cur.id + '/' + S.uid : null;
     if (key === mineFor) return;
     if (mineOff) mineOff();
     mineOff = null;
@@ -366,15 +374,9 @@
         <p class="sub">${T(QUIZ.subtitle)}</p>
         <label class="field"><span>Как вас зовут?</span>
           <input name="name" maxlength="40" autocomplete="name" placeholder="Имя и фамилия" required></label>
-        <fieldset class="team-pick"><legend>Ваша команда</legend>
-          ${teams().map((t) => `<label class="team-opt t-${t.color}">
-            <input type="radio" name="team" value="${t.tid}">
-            <span class="team-box">${blob('team-blob')}<b data-p="tname-${t.tid}">${esc(t.name)}</b><small data-p="tcount-${t.tid}"></small></span>
-          </label>`).join('')}
-        </fieldset>
         <p class="err" data-p="regerr" role="alert"></p>
         <button class="btn btn-primary btn-lg" type="submit">Войти в игру</button>
-        <p class="hint">Имя увидят ведущий и другие игроки.</p>
+        <p class="hint">Каждый играет сам за себя. Имя увидят ведущий и другие игроки.</p>
       </form>
     </div>`;
   }
@@ -387,19 +389,18 @@
       <main class="pl-main">${inner}</main>
       <footer class="pl-foot">
         <button class="btn-link" type="button" data-act="rules">${I.book}<span>Правила игры</span></button>
-        <button class="btn-link" type="button" data-act="leave">${I.team}<span>Сменить команду</span></button>
+        <button class="btn-link" type="button" data-act="leave">${I.pen}<span>Изменить имя</span></button>
       </footer>
     </div>`;
   }
   function lobbyHtml() {
     return `<section class="card wait enter">
-        <div class="wait-art">${art({ color: teamOf(myTeam()).color, rot: 0, obj: 'bust' })}</div>
+        <div class="wait-art">${art({ color: pcolor(S.uid), rot: 0, obj: 'bust' })}</div>
         <div class="wait-text"><h1>Ждём следующий кейс</h1><p>Как только ведущий откроет вопрос, он появится здесь.</p></div>
         <div class="wait-extra" data-p="last"></div>
-        <div class="wait-extra" data-p="crew"></div>
       </section>
       <section class="card lb-card enter" style="animation-delay:.06s">
-        <div class="card-head"><h2>Рейтинг команд</h2></div>
+        <div class="card-head"><h2>Рейтинг</h2><span class="muted" data-p="pcount"></span></div>
         <ol class="lb" data-p="lb"></ol>
       </section>`;
   }
@@ -415,21 +416,20 @@
   }
   function playQuestionHtml(q, cur, mode, mine) {
     let top = '';
-    if (isTargeted(mode)) {
-      const ico = mode === 'cat' ? I.cat : I.gavel;
-      if (!cur.target) {
-        top = `<div class="callout callout-special enter">${ico}<div><b>${SPECIAL[mode]}!</b> ${mode === 'cat'
-          ? 'Ведущий выбирает, какой команде отдать вопрос.' : 'Торгуйтесь голосом: отвечает команда, которая поставит больше.'}</div></div>`;
-      } else if (mine) {
-        top = `<div class="callout callout-you enter">${ico}<div>${mode === 'cat'
-          ? `<b>Кот в мешке достался вашей команде!</b> Отвечаете только вы, за ${q.value}.`
-          : `<b>Ваша команда выиграла аукцион.</b> Ставка — ${esc(cur.bet || q.value)}.`}</div></div>`;
-      } else {
-        top = `<div class="callout enter">${ico}<div>${SPECIAL[mode]}: отвечает команда <b data-p="targetname"></b>${mode === 'auction' && cur.bet ? `, ставка ${esc(cur.bet)}` : ''}.</div></div>`;
-      }
-    }
-    if (mode === 'final') top = `<div class="callout callout-special enter">${I.flag}<div><b>Финал.</b> Поставьте часть баллов команды и напишите ответ: зачёт — плюс ставка, нет — минус.</div></div>`;
     let bottom = '';
+    if (mode === 'cat') {
+      if (!cur.target) top = `<div class="callout callout-special enter">${I.cat}<div><b>Кот в мешке!</b> Ведущий выбирает, кому отдать вопрос.</div></div>`;
+      else if (mine) top = `<div class="callout callout-you enter">${I.cat}<div><b>Кот в мешке достался вам!</b> Отвечаете только вы, за ${q.value}.</div></div>`;
+      else top = `<div class="callout enter">${I.cat}<div>Кот в мешке: отвечает <b data-p="targetname"></b>.</div></div>`;
+    }
+    if (mode === 'auction') {
+      if (!cur.target) {
+        top = `<div class="callout callout-special enter">${I.gavel}<div><b>Аукцион!</b> Поставьте баллы: отвечает тот, кто поставит больше. Зачёт — плюс ставка, нет — минус.</div></div>`;
+        bottom = bidFormHtml(q);
+      } else if (mine) top = `<div class="callout callout-you enter">${I.gavel}<div><b>Вы выиграли аукцион.</b> Ставка — ${esc(cur.bet || q.value)}.</div></div>`;
+      else top = `<div class="callout enter">${I.gavel}<div>Аукцион выиграл(а) <b data-p="targetname"></b>${cur.bet ? `, ставка ${esc(cur.bet)}` : ''}.</div></div>`;
+    }
+    if (mode === 'final') top = `<div class="callout callout-special enter">${I.flag}<div><b>Финал.</b> Поставьте часть своих баллов и напишите ответ: зачёт — плюс ставка, нет — минус.</div></div>`;
     if (cur.open && mine) bottom = answerFormHtml(mode);
     else if (mine && !(isTargeted(mode) && !cur.target)) {
       bottom = `<section class="card closed enter"><div class="closed-head">${I.lock}<span>Приём ответов закрыт</span></div><div data-p="myanswer"></div><div data-p="result"></div></section>`;
@@ -437,25 +437,36 @@
     return top + caseHtml(q, 'card enter') + bottom;
   }
   function answerFormHtml(mode) {
-    const bet = mode === 'final' ? `<label class="field field-bet"><span>Ставка команды</span>
+    const bet = mode === 'final' ? `<label class="field field-bet"><span>Ваша ставка</span>
       <input name="bet" type="number" inputmode="numeric" min="0" step="50" placeholder="0"><small class="muted" data-p="betmax"></small></label>` : '';
     return `<form class="card answer enter" data-form="answer" novalidate style="animation-delay:.06s">
-      <label class="field"><span>Ответ команды</span>
-        <textarea name="text" rows="6" maxlength="3000" placeholder="Обсудите и напишите, как поступите на площадке"></textarea></label>
+      <label class="field"><span>Ваш ответ</span>
+        <textarea name="text" rows="6" maxlength="3000" placeholder="Напишите, как поступите на площадке"></textarea></label>
       ${bet}
       <p class="err" data-p="anserr" role="alert"></p>
       <div class="answer-row"><span class="status" data-p="status"></span>
         <button class="btn btn-primary" type="submit" data-p="sendlabel"></button></div>
-      <p class="hint">Отправить может любой из команды — новый вариант заменит прежний.</p>
+      <p class="hint">Пока приём открыт, ответ можно заменить.</p>
     </form>`;
   }
+  function bidFormHtml(q) {
+    return `<form class="card answer bid enter" data-form="bid" novalidate style="animation-delay:.06s">
+      <div class="bid-top" data-p="bidtop"></div>
+      <label class="field field-bet"><span>Ваша ставка</span>
+        <input name="bet" type="number" inputmode="numeric" min="${q.value}" step="50" placeholder="${q.value}"><small class="muted" data-p="bidrange"></small></label>
+      <p class="err" data-p="biderr" role="alert"></p>
+      <div class="answer-row"><span class="status" data-p="bidstatus"></span>
+        <button class="btn btn-primary" type="submit">${I.gavel}<span>Поставить</span></button></div>
+      <p class="hint">Ставку можно поднять, пока ведущий не выбрал, кто отвечает.</p>
+    </form>`;
+  }
+  const bidMax = (q) => Math.max(q.value, scoreOf(S.uid));
 
   function renderPlay() {
     if (!S.loaded.players || !S.loaded.state) { mount('loading', loadingHtml()); return; }
     const p = S.players[S.uid];
-    if (!p || !TEAM_DEFS.some((t) => t.tid === p.team)) {
-      mount('reg', regHtml(), () => { const i = root.querySelector('input[name="name"]'); if (i && p && p.name) i.value = p.name; });
-      patchReg();
+    if (!p || !p.name) {
+      mount('reg', regHtml(), () => { const i = root.querySelector('input[name="name"]'); if (i && S.prevName) i.value = S.prevName; });
       return;
     }
     const st = S.state;
@@ -465,18 +476,12 @@
     else if (!cur) { key = 'lobby'; inner = lobbyHtml(); }
     else {
       const q = QS[cur.id], mode = curMode(cur);
-      const mine = !isTargeted(mode) || cur.target === p.team;
+      const mine = !isTargeted(mode) || cur.target === S.uid;
       key = ['q', cur.id, mode, cur.open ? 'open' : 'closed', cur.target || '-', mine ? 'mine' : 'watch', cur.bet || 0, cur.startedAt || 0].join(':');
       inner = playQuestionHtml(q, cur, mode, mine);
     }
-    if (mount(`play:${p.team}:${key}`, playFrame(inner))) fillAnswerForm();
+    if (mount('play:' + key, playFrame(inner))) { fillAnswerForm(); fillBidForm(); }
     patchPlay();
-  }
-  function patchReg() {
-    for (const t of teams()) {
-      put('tname-' + t.tid, esc(t.name));
-      put('tcount-' + t.tid, people(membersOf(t.tid).length));
-    }
   }
   function fillAnswerForm() {
     const f = root.querySelector('form[data-form="answer"]');
@@ -484,41 +489,59 @@
     if (!f || !cur) return;
     const d = readDraft(cur);
     if (d && d.text) { f.text.value = d.text; if (f.bet && d.bet != null) f.bet.value = d.bet; f.dataset.dirty = '1'; }
-    else syncFromTeam(f);
+    else syncFromMine(f);
   }
-  function syncFromTeam(f) { // подтянуть ответ, который отправил кто-то из команды, если вы сами ничего не правили
+  function syncFromMine(f) { // подтянуть уже отправленный ответ (например, после перезагрузки страницы)
     if (f.dataset.dirty === '1' || !S.mine || document.activeElement === f.text) return;
     if (f.text.value !== (S.mine.text || '')) f.text.value = S.mine.text || '';
     if (f.bet && S.mine.bet != null && String(f.bet.value) !== String(S.mine.bet)) f.bet.value = S.mine.bet;
   }
+  function fillBidForm() {
+    const f = root.querySelector('form[data-form="bid"]');
+    const cur = current();
+    if (!f || !cur) return;
+    const q = QS[cur.id];
+    const own = (S.bids[cur.id] || {})[S.uid];
+    const top = bidsOf(cur.id)[0];
+    f.bet.value = own || Math.min(bidMax(q), top ? top.v + 100 : q.value);
+  }
   function patchPlay() {
     const p = S.players[S.uid];
     if (!p) return;
-    const tid = p.team;
-    const list = ranking(false);
-    const row = list.find((r) => r.tid === tid);
-    const score = totals()[tid] || 0;
-    put('me', `${tdot(tid)}<span class="me-text"><b>${esc(teamName(tid))}</b><small>${esc(p.name)}</small></span><span class="me-score">${num(score)}</span>`);
-    put('lb', lbRows(list, tid));
-    put('myplace', row ? `Ваша команда «${esc(row.name)}» — ${row.place} место из ${list.length}. ${num(score)} ${bally(score)}.` : '');
-    put('last', lastHtml(tid));
-    const crew = membersOf(tid);
-    put('crew', `<p class="label">В команде ${people(crew.length)}</p><div class="chips">${crew.map((m) => `<span class="chip${m.uid === S.uid ? ' chip-me' : ''}">${esc(m.name)}</span>`).join('')}</div>`);
+    const list = ranking();
+    const row = list.find((r) => r.uid === S.uid);
+    const score = row ? row.score : 0;
+    put('me', `${pdot(S.uid)}<span class="me-text"><b>${esc(p.name)}</b><small>${row ? `${row.place} место из ${list.length}` : ''}</small></span><span class="me-score">${num(score)}</span>`);
+    put('lb', lbRows(list, S.uid, 10));
+    put('pcount', people(list.length));
+    put('myplace', row ? `Вы на ${row.place} месте из ${list.length}. ${num(score)} ${bally(score)}.` : '');
+    put('last', lastHtml(S.uid));
     const cur = current();
     if (!cur) return;
-    put('targetname', `«${esc(teamName(cur.target))}»`);
+    const q = QS[cur.id];
+    if (cur.target) put('targetname', esc(playerName(cur.target)));
     put('myanswer', S.mine
-      ? `<p class="label">Ответ команды${S.mine.bet != null ? ` · ставка ${esc(S.mine.bet)}` : ''}${S.mine.byName ? ` · отправил(а) ${esc(S.mine.byName)}` : ''}</p><p class="my-text">${esc(S.mine.text)}</p>`
-      : '<p class="muted">Команда не успела ответить.</p>');
-    const g = S.grades[cur.id] && S.grades[cur.id][tid];
+      ? `<p class="label">Ваш ответ${S.mine.bet != null ? ` · ставка ${esc(S.mine.bet)}` : ''}</p><p class="my-text">${esc(S.mine.text)}</p>`
+      : '<p class="muted">Вы не успели ответить.</p>');
+    const g = S.grades[cur.id] && S.grades[cur.id][S.uid];
     put('result', g != null
-      ? `<div class="result ${g > 0 ? 'plus' : g < 0 ? 'minus' : 'zero'}"><span>${g > 0 ? 'Ведущий поставил команде' : g < 0 ? 'Ставка сгорела' : 'Ответ не засчитан'}</span><b>${signed(g)}</b></div>`
+      ? `<div class="result ${g > 0 ? 'plus' : g < 0 ? 'minus' : 'zero'}"><span>${g > 0 ? 'Ведущий поставил вам' : g < 0 ? 'Ставка сгорела' : 'Ответ не засчитан'}</span><b>${signed(g)}</b></div>`
       : (S.mine ? '<p class="muted">Ведущий проверяет ответы…</p>' : ''));
     const f = root.querySelector('form[data-form="answer"]');
     if (f) {
-      syncFromTeam(f);
+      syncFromMine(f);
       put('betmax', `Можно от 0 до ${Math.max(0, score)}`);
       patchStatus(f);
+    }
+    if (root.querySelector('form[data-form="bid"]')) {
+      const bids = bidsOf(cur.id);
+      const top = bids[0];
+      const own = (S.bids[cur.id] || {})[S.uid];
+      put('bidtop', top
+        ? `<span class="muted">Больше всех</span><b>${esc(top.uid === S.uid ? 'вы' : playerName(top.uid))}</b><span class="bid-v">${top.v}</span>`
+        : '<span class="muted">Ставок пока нет — начните с ' + q.value + '</span>');
+      put('bidrange', `Можно от ${q.value} до ${bidMax(q)}`);
+      put('bidstatus', own ? `<span class="ok">${I.done}Ваша ставка ${own}</span>` : '');
     }
   }
   function patchStatus(f) {
@@ -527,16 +550,16 @@
     if (same) f.dataset.dirty = '';
     put('sendlabel', `${I.send}<span>${sent ? 'Заменить ответ' : 'Отправить'}</span>`);
     let html = '';
-    if (sent && same) html = `<span class="ok">${I.done}Ответ команды отправлен${sent.byName ? ' · ' + esc(sent.byName) : ''}${clock(sent.at) ? ', ' + clock(sent.at) : ''}</span>`;
-    else if (sent) html = `<span class="warn">У команды уже есть ответ${sent.byName ? ' от ' + esc(sent.byName) : ''} — ваш вариант его заменит</span>`;
+    if (sent && same) html = `<span class="ok">${I.done}Ответ отправлен${clock(sent.at) ? ', ' + clock(sent.at) : ''}</span>`;
+    else if (sent) html = '<span class="warn">Есть правки — нажмите «Заменить ответ»</span>';
     put('status', html);
   }
-  function lastHtml(tid) {
+  function lastHtml(uid) {
     const id = S.state.last;
     const q = id && QS[id];
     if (!q) return '';
-    const g = S.grades[id] && S.grades[id][tid];
-    const answered = S.answered[id] && S.answered[id][tid];
+    const g = S.grades[id] && S.grades[id][uid];
+    const answered = S.answered[id] && S.answered[id][uid];
     let res;
     if (g != null) res = `<b class="${g > 0 ? 'plus' : g < 0 ? 'minus' : 'zero'}">${signed(g)}</b>`;
     else if (answered) res = '<span class="muted">без оценки</span>';
@@ -562,15 +585,13 @@
   }
   async function submitReg(f) {
     const name = f.name.value.replace(/\s+/g, ' ').trim();
-    const team = (f.querySelector('input[name="team"]:checked') || {}).value;
     if (name.length < 2) return showErr('regerr', 'Введите имя — хотя бы две буквы.');
-    if (!team) return showErr('regerr', 'Выберите свою команду.');
     const taken = Object.entries(S.players).some(([u, p]) => u !== S.uid && p && String(p.name).toLowerCase() === name.toLowerCase());
     if (taken) return showErr('regerr', 'Такое имя уже есть в игре. Добавьте фамилию или её первую букву.');
     showErr('regerr', '');
     const btn = f.querySelector('button[type="submit"]');
     btn.disabled = true;
-    try { await store.set(`players/${S.uid}`, { name, team, joinedAt: store.TS }); }
+    try { await store.set(`players/${S.uid}`, { name, joinedAt: store.TS }); }
     catch (e) { showErr('regerr', explain(e)); }
     finally { btn.disabled = false; }
   }
@@ -580,12 +601,12 @@
     if (!cur || !cur.open || !p) return showErr('anserr', 'Приём ответов уже закрыт.');
     const text = f.text.value.trim();
     if (!text) return showErr('anserr', 'Напишите ответ.');
-    const ans = { text, by: S.uid, byName: p.name, at: store.TS };
+    const ans = { text, name: p.name, at: store.TS };
     if (curMode(cur) === 'final') {
-      const max = Math.max(0, totals()[p.team] || 0);
+      const max = Math.max(0, scoreOf(S.uid));
       const bet = Math.round(Number(f.bet.value || 0));
       if (!Number.isFinite(bet) || bet < 0) return showErr('anserr', 'Ставка — число от 0.');
-      if (bet > max) return showErr('anserr', `Ставка не может быть больше баллов команды: максимум ${max}.`);
+      if (bet > max) return showErr('anserr', `Ставка не может быть больше ваших баллов: максимум ${max}.`);
       ans.bet = bet;
     }
     showErr('anserr', '');
@@ -593,13 +614,25 @@
     btn.disabled = true;
     const unlock = setTimeout(() => { btn.disabled = false; }, 1500);
     try {
-      await store.update({ [`answers/${cur.id}/${p.team}`]: ans, [`answered/${cur.id}/${p.team}`]: true });
+      await store.update({ [`answers/${cur.id}/${S.uid}`]: ans, [`answered/${cur.id}/${S.uid}`]: true });
       f.dataset.dirty = '';
       writeDraft(cur, null);
-      toast('Ответ команды отправлен');
+      toast('Ответ отправлен');
     } catch (e) {
       showErr('anserr', denied(e) ? 'Приём ответов уже закрыт — ответ не принят.' : explain(e));
     } finally { clearTimeout(unlock); btn.disabled = false; patchStatus(f); }
+  }
+  async function submitBid(f) {
+    const cur = current();
+    if (!cur || curMode(cur) !== 'auction' || cur.target) return showErr('biderr', 'Торги уже закончились.');
+    const q = QS[cur.id];
+    const bet = Math.round(Number(f.bet.value));
+    const max = bidMax(q);
+    if (!Number.isFinite(bet) || bet < q.value) return showErr('biderr', `Ставка — не меньше ${q.value}.`);
+    if (bet > max) return showErr('biderr', `Больше ${max} поставить нельзя: это все ваши баллы.`);
+    showErr('biderr', '');
+    try { await store.set(`bids/${cur.id}/${S.uid}`, bet); toast('Ставка принята'); }
+    catch (e) { showErr('biderr', denied(e) ? 'Торги уже закончились — ставка не принята.' : explain(e)); }
   }
 
   // ================= ВЕДУЩИЙ =================
@@ -660,9 +693,9 @@
         <main class="ad-main">${main}</main>
         <aside class="ad-side">
           <section class="card side-card">
-            <div class="card-head"><h2>Рейтинг команд</h2><span class="muted" data-p="pcount"></span></div>
+            <div class="card-head"><h2>Рейтинг</h2><span class="muted" data-p="pcount"></span></div>
             <ol class="tlist" data-p="tlist"></ol>
-            <p class="muted small side-hint">Кнопки + и − меняют баллы на 100. Нажмите на команду, чтобы увидеть состав и переименовать её.</p>
+            <p class="muted small side-hint">Кнопки + и − меняют баллы на 100, например за ответ голосом. Крестик убирает игрока из рейтинга.</p>
           </section>
           <section class="card join-card">
             <div class="qr" data-p="qr"></div>
@@ -718,7 +751,7 @@
         </div>
         <div class="qp-ctrl">
           ${isTargeted(mode) ? specialCtrlHtml(mode, q) : ''}
-          ${mode === 'final' ? `<div class="card special t-navy"><h3>${I.flag}Финал</h3><p>Команды сами пишут ставку — она видна рядом с ответом. Зачёт добавит ставку, незачёт отнимет.</p></div>` : ''}
+          ${mode === 'final' ? `<div class="card special t-navy"><h3>${I.flag}Финал</h3><p>Игроки сами пишут ставку — она видна рядом с ответом. Зачёт добавит ставку, незачёт отнимет.</p></div>` : ''}
           <div class="card special t-lime"><h3>${I.check}Как ставить баллы</h3><p>${mode === 'final' || mode === 'auction'
             ? 'Зачёт — плюс ставка, незачёт — минус ставка. В поле «±» можно вписать любое число.'
             : `Сильный ответ — ${q.value}, частично верный — меньше: впишите число в поле «±».`}</p></div>
@@ -726,7 +759,7 @@
         </div>
       </div>
       <section class="card answers">
-        <div class="card-head"><h2>Ответы команд</h2><span class="muted" data-p="anscount"></span></div>
+        <div class="card-head"><h2>Ответы</h2><span class="muted" data-p="anscount"></span></div>
         <div class="ans-list" data-list="answers"></div>
         <div class="ans-wait" data-p="notyet"></div>
       </section>
@@ -736,11 +769,13 @@
     const cat = mode === 'cat';
     return `<div class="card special t-${cat ? 'lightblue' : 'purple'}">
       <h3>${cat ? I.cat : I.gavel}${SPECIAL[mode]}</h3>
-      <p>${cat ? `Какой команде отдать вопрос? Отвечает только она, за ${q.value}.` : 'Какая команда выиграла торги и сколько поставила?'}</p>
+      <p>${cat ? `Кому отдать вопрос? Отвечает только этот игрок, за ${q.value}.` : 'Игроки делают ставки в телефонах. Отдайте вопрос тому, кто поставил больше.'}</p>
+      ${cat ? '' : '<div class="bids" data-p="bids"></div>'}
+      ${cat ? '' : '<p class="small muted">Или выберите игрока вручную:</p>'}
       <div class="special-form">
-        <label class="field"><span>Команда</span><select name="target"></select></label>
+        <label class="field"><span>Игрок</span><select name="target"></select></label>
         ${cat ? '' : `<label class="field field-bet"><span>Ставка</span><input name="bet" type="number" inputmode="numeric" min="0" step="50" value="${q.value}"></label>`}
-        <button class="btn btn-primary" type="button" data-act="target">${cat ? 'Отдать вопрос' : 'Отвечает она'}</button>
+        <button class="btn btn-primary" type="button" data-act="target">${cat ? 'Отдать вопрос' : 'Отвечает он'}</button>
       </div>
       <p class="small" data-p="targetinfo"></p>
     </div>`;
@@ -753,34 +788,26 @@
     if (fresh) put('qr', qrSvg(joinUrl()));
     patchAdmin(cur);
   }
-  function teamRowsHtml() {
-    const list = ranking(true);
-    return list.map((r) => {
-      const open = S.openTeams.has(r.tid);
-      const crew = membersOf(r.tid);
-      return `<li class="trow${open ? ' open' : ''}">
+  function playerRowsHtml() {
+    const list = ranking();
+    if (!list.length) return '<li class="lb-empty">Игроков пока нет. Покажите на экране QR-код.</li>';
+    return list.map((r) => `<li class="trow">
         <div class="trow-main">
           <span class="lb-place">${r.place}</span>
-          <button class="trow-name" type="button" data-act="expand" data-tid="${r.tid}" aria-expanded="${open}">${tdot(r.tid)}<span><b>${esc(r.name)}</b><small>${people(r.members)}</small></span>${I.chev}</button>
+          <span class="lb-name">${pdot(r.uid)}<span><b>${esc(r.name)}</b></span></span>
           <span class="lb-score">${num(r.score)}</span>
           <span class="ptools">
-            <button class="g g-icon" type="button" data-act="adj" data-tid="${r.tid}" data-v="-100" title="Минус 100" aria-label="Минус 100 команде ${esc(r.name)}">${I.minus}</button>
-            <button class="g g-icon" type="button" data-act="adj" data-tid="${r.tid}" data-v="100" title="Плюс 100" aria-label="Плюс 100 команде ${esc(r.name)}">${I.plus}</button>
+            <button class="g g-icon" type="button" data-act="adj" data-uid="${esc(r.uid)}" data-v="-100" title="Минус 100" aria-label="Минус 100: ${esc(r.name)}">${I.minus}</button>
+            <button class="g g-icon" type="button" data-act="adj" data-uid="${esc(r.uid)}" data-v="100" title="Плюс 100" aria-label="Плюс 100: ${esc(r.name)}">${I.plus}</button>
+            <button class="g g-icon g-del" type="button" data-act="kick" data-uid="${esc(r.uid)}" title="Убрать из игры" aria-label="Убрать из игры: ${esc(r.name)}">${I.x}</button>
           </span>
         </div>
-        ${open ? `<div class="trow-more">
-          <button class="btn-link small" type="button" data-act="rename" data-tid="${r.tid}">${I.pen}<span>Переименовать</span></button>
-          ${crew.length ? `<ul class="crew">${crew.map((m) => `<li><span>${esc(m.name)}</span><button class="g g-icon g-del" type="button" data-act="kick" data-uid="${esc(m.uid)}" title="Удалить из игры" aria-label="Удалить ${esc(m.name)} из игры">${I.x}</button></li>`).join('')}</ul>`
-            : '<p class="muted small">В команде пока никого.</p>'}
-        </div>` : ''}
-      </li>`;
-    }).join('');
+      </li>`).join('');
   }
   function patchAdmin(cur) {
     const st = S.state;
-    const nPlayers = Object.keys(S.players).length;
-    put('pcount', people(nPlayers));
-    put('tlist', teamRowsHtml());
+    put('pcount', people(playerIds().length));
+    put('tlist', playerRowsHtml());
     put('joinurl', esc(shortUrl()));
     root.querySelectorAll('[data-p="joinurl"]').forEach((a) => { a.href = joinUrl(); });
     put('menu', `${st.ended
@@ -797,7 +824,7 @@
     const q = QS[cur.id];
     const mode = curMode(cur);
     const waitingTarget = isTargeted(mode) && !cur.target;
-    put('openpill', cur.open ? `<span class="pill-open">${I.unlock}Приём ответов открыт</span>` : `<span class="pill-closed">${I.lock}${waitingTarget ? 'Выберите команду' : 'Приём закрыт'}</span>`);
+    put('openpill', cur.open ? `<span class="pill-open">${I.unlock}Приём ответов открыт</span>` : `<span class="pill-closed">${I.lock}${waitingTarget ? (mode === 'auction' ? 'Идут торги' : 'Выберите игрока') : 'Приём закрыт'}</span>`);
     put('openbtn', (waitingTarget ? '' : (cur.open
       ? `<button class="btn btn-ghost" type="button" data-act="close">${I.lock}<span>Закрыть приём ответов</span></button>`
       : `<button class="btn btn-ghost" type="button" data-act="reopen">${I.unlock}<span>Открыть приём снова</span></button>`))
@@ -805,18 +832,25 @@
     if (isTargeted(mode)) {
       const sel = root.querySelector('select[name="target"]');
       if (sel) {
-        const opts = teams();
-        const sig = opts.map((t) => t.tid + ':' + t.name + ':' + membersOf(t.tid).length).join('|') + '#' + (cur.target || '');
+        const t = totals();
+        const ids = playerIds();
+        const sig = ids.map((uid) => uid + ':' + playerName(uid) + ':' + (t[uid] || 0)).join('|') + '#' + (cur.target || '');
         if (sel.__sig !== sig) {
           const keep = sel.__sig ? sel.value : (cur.target || '');
           sel.__sig = sig;
-          const t = totals();
-          sel.innerHTML = '<option value="">— выберите —</option>' + opts
-            .map((o) => `<option value="${o.tid}">${esc(o.name)} · ${num(t[o.tid] || 0)} · ${people(membersOf(o.tid).length)}</option>`).join('');
+          sel.innerHTML = '<option value="">— выберите —</option>' + ids
+            .map((uid) => `<option value="${esc(uid)}">${esc(playerName(uid))} · ${num(t[uid] || 0)}</option>`).join('');
           sel.value = keep || cur.target || '';
         }
       }
-      put('targetinfo', cur.target ? `Отвечает команда <b>${esc(teamName(cur.target))}</b>${mode === 'auction' ? `, ставка ${esc(cur.bet)}` : ''}. Можно поменять.` : '');
+      if (mode === 'auction') {
+        const bids = bidsOf(cur.id);
+        put('bids', bids.length
+          ? `<ol class="bid-list">${bids.map((b, i) => `<li class="${i === 0 ? 'top' : ''}${cur.target === b.uid ? ' chosen' : ''}">${pdot(b.uid)}<span class="bid-name">${esc(playerName(b.uid))}</span><b class="bid-v">${b.v}</b>
+              <button class="g" type="button" data-act="give" data-uid="${esc(b.uid)}" data-v="${b.v}">${cur.target === b.uid ? 'Отвечает' : 'Отдать'}</button></li>`).join('')}</ol>`
+          : '<p class="muted small">Ставок пока нет.</p>');
+      }
+      put('targetinfo', cur.target ? `Отвечает <b>${esc(playerName(cur.target))}</b>${mode === 'auction' ? `, ставка ${esc(cur.bet)}` : ''}. Можно поменять.` : '');
     }
     patchAnswers(q, cur, mode);
   }
@@ -830,55 +864,58 @@
     if (!box) return;
     const ans = (S.answers && S.answers[q.id]) || {};
     const grades = (S.grades && S.grades[q.id]) || {};
-    const entries = Object.entries(ans).filter(([tid, a]) => a && typeof a === 'object' && TEAM_DEFS.some((t) => t.tid === tid))
-      .sort((x, y) => x[0].localeCompare(y[0]));
+    const nameOf = (uid, a) => (S.players[uid] && S.players[uid].name) || (a && a.name) || 'Игрок';
+    const entries = Object.entries(ans).filter(([, a]) => a && typeof a === 'object')
+      .map(([uid, a]) => ({ uid, a, name: nameOf(uid, a) }))
+      .sort((x, y) => x.name.localeCompare(y.name, 'ru') || x.uid.localeCompare(y.uid));
     const seen = new Set();
-    for (const [tid, a] of entries) {
-      seen.add(tid);
-      let row = box.querySelector(`.ans[data-tid="${tid}"]`);
+    entries.forEach(({ uid, a, name }, idx) => {
+      seen.add(uid);
+      let row = Array.from(box.children).find((el) => el.dataset.uid === uid);
       if (!row) {
         row = document.createElement('div');
         row.className = 'ans';
-        row.dataset.tid = tid;
+        row.dataset.uid = uid;
         row.innerHTML = `<div class="ans-main">
             <div class="ans-meta" data-x="meta"></div>
             <p class="ans-text" data-x="text"></p>
           </div>
           <div class="ans-grade">
             <div class="ans-btns" data-x="btns"></div>
-            <form class="ans-custom" data-form="custom" data-tid="${tid}" novalidate>
+            <form class="ans-custom" data-form="custom" data-uid="${esc(uid)}" novalidate>
               <input name="v" type="number" inputmode="numeric" step="50" placeholder="±" aria-label="Свои баллы">
               <button class="g" type="submit">OK</button>
             </form>
             <div class="ans-cur" data-x="cur"></div>
           </div>`;
-        const next = Array.from(box.children).find((el) => el.dataset.tid > tid);
-        box.insertBefore(row, next || null);
       }
-      const g = grades[tid];
+      if (box.children[idx] !== row) box.insertBefore(row, box.children[idx] || null);
+      const g = grades[uid];
       const [plus, minus] = gradeValues(q, cur, mode, a);
-      part(row, 'meta', `${tdot(tid)}<b>${esc(teamName(tid))}</b>${a.byName ? `<span class="muted">отправил(а) ${esc(a.byName)}</span>` : ''}<span class="muted">${clock(a.at)}</span>${mode === 'final' ? `<span class="chip">ставка ${esc(a.bet || 0)}</span>` : ''}`);
+      part(row, 'meta', `${pdot(uid)}<b>${esc(name)}</b><span class="muted">${clock(a.at)}</span>${mode === 'final' ? `<span class="chip">ставка ${esc(a.bet || 0)}</span>` : ''}`);
       part(row, 'text', esc(a.text));
-      part(row, 'btns', `<button class="g g-yes${g != null && g === plus ? ' on' : ''}" type="button" data-act="grade" data-tid="${tid}" data-v="${plus}">${I.check}<span>${signed(plus)}</span></button>
-        <button class="g g-no${g != null && g === minus && g !== plus ? ' on' : ''}" type="button" data-act="grade" data-tid="${tid}" data-v="${minus}">${I.x}<span>${minus ? signed(minus) : '0'}</span></button>`);
+      part(row, 'btns', `<button class="g g-yes${g != null && g === plus ? ' on' : ''}" type="button" data-act="grade" data-uid="${esc(uid)}" data-v="${plus}">${I.check}<span>${signed(plus)}</span></button>
+        <button class="g g-no${g != null && g === minus && g !== plus ? ' on' : ''}" type="button" data-act="grade" data-uid="${esc(uid)}" data-v="${minus}">${I.x}<span>${minus ? signed(minus) : '0'}</span></button>`);
       part(row, 'cur', g == null ? '' : `<span class="ans-score ${g > 0 ? 'plus' : g < 0 ? 'minus' : 'zero'}">${signed(g)}</span>
-        <button class="btn-link small" type="button" data-act="ungrade" data-tid="${tid}">сбросить</button>`);
+        <button class="btn-link small" type="button" data-act="ungrade" data-uid="${esc(uid)}">сбросить</button>`);
       row.classList.toggle('graded', g != null);
-    }
-    box.querySelectorAll('.ans').forEach((row) => { if (!seen.has(row.dataset.tid)) row.remove(); });
-    const graded = entries.filter(([tid]) => grades[tid] != null).length;
-    const pool = isTargeted(mode) ? (cur.target ? [cur.target] : []) : activeTeams().map((t) => t.tid);
+    });
+    Array.from(box.children).forEach((row) => { if (!seen.has(row.dataset.uid)) row.remove(); });
+    const graded = entries.filter(({ uid }) => grades[uid] != null).length;
+    const pool = isTargeted(mode) ? (cur.target ? [cur.target] : []) : playerIds();
     put('anscount', entries.length ? `${entries.length}${pool.length > 1 ? ' из ' + pool.length : ''} · оценено ${graded}` : '');
-    const missing = pool.filter((tid) => !ans[tid]);
+    const missing = pool.filter((uid) => !ans[uid]);
     put('notyet', missing.length
-      ? `<p class="muted small">${cur.open ? 'Ещё пишут' : 'Не ответили'}: ${missing.map((tid) => `<span class="chip">${tdot(tid)}${esc(teamName(tid))}</span>`).join(' ')}</p>`
-      : (entries.length ? '' : `<p class="muted">${isTargeted(mode) && !cur.target ? 'Сначала выберите команду.' : 'Ответов пока нет.'}</p>`));
+      ? `<p class="muted small">${cur.open ? 'Ещё пишут' : 'Не ответили'}: ${missing.map((uid) => `<span class="chip">${pdot(uid)}${esc(playerName(uid))}</span>`).join(' ')}</p>`
+      : (entries.length ? '' : `<p class="muted">${isTargeted(mode) && !cur.target ? (mode === 'auction' ? 'Сначала отдайте вопрос победителю торгов.' : 'Сначала выберите игрока.') : 'Ответов пока нет.'}</p>`));
   }
 
   async function openQuestion(id) {
     if ((S.state.played || {})[id] && !window.confirm('Этот кейс уже сыгран. Открыть его снова?')) return;
     const mode = modeOf(id);
-    await store.set('state/current', { id, mode, open: !isTargeted(mode), startedAt: store.TS });
+    const upd = { 'state/current': { id, mode, open: !isTargeted(mode), startedAt: store.TS } };
+    if (mode === 'auction') upd[`bids/${id}`] = null; // торги каждый раз начинаются заново
+    await store.update(upd);
   }
   async function backToBoard() {
     const cur = current();
@@ -890,25 +927,28 @@
     if (answered || graded || long || cur.target) upd[`state/played/${cur.id}`] = true;
     await store.update(upd);
   }
-  async function setTarget() {
+  async function giveTo(uid, bet) {
     const cur = current();
-    if (!cur) return;
-    const sel = root.querySelector('select[name="target"]');
-    const tid = sel && sel.value;
-    if (!tid) { toast('Выберите команду'); return; }
-    const upd = { 'state/current/target': tid, 'state/current/open': true };
+    if (!cur || !uid) return;
+    const upd = { 'state/current/target': uid, 'state/current/open': true };
     if (curMode(cur) === 'auction') {
-      const bet = Math.round(Number(root.querySelector('input[name="bet"]').value));
       if (!(bet > 0)) { toast('Укажите ставку'); return; }
       upd['state/current/bet'] = bet;
     }
     await store.update(upd);
   }
-  async function grade(tid, v) {
+  async function setTarget() {
+    const sel = root.querySelector('select[name="target"]');
+    const uid = sel && sel.value;
+    if (!uid) { toast('Выберите игрока'); return; }
+    const betEl = root.querySelector('.special-form input[name="bet"]');
+    await giveTo(uid, betEl ? Math.round(Number(betEl.value)) : 0);
+  }
+  async function grade(uid, v) {
     const cur = current();
     if (!cur) return;
-    const path = `grades/${cur.id}/${tid}`;
-    const now = S.grades[cur.id] && S.grades[cur.id][tid];
+    const path = `grades/${cur.id}/${uid}`;
+    const now = S.grades[cur.id] && S.grades[cur.id][uid];
     if (now === v) await store.remove(path); else await store.set(path, v);
   }
 
@@ -952,12 +992,12 @@
     patchScreen(cur);
   }
   function patchScreen(cur) {
-    put('pcount', `${people(Object.keys(S.players).length)} в игре`);
+    const list = ranking();
+    put('pcount', `${people(list.length)} в игре`);
     put('url', esc(shortUrl()));
     put('board', boardHtml(false));
     if (S.state.ended) {
-      const list = ranking(false);
-      put('lb', list.length > 3 ? lbRows(list.slice(3), null) : '');
+      put('lb', list.length > 3 ? lbRows(list.slice(3), null, 7) : '');
       const order = [1, 0, 2];
       put('podium', order.map((i) => {
         const r = list[i];
@@ -968,22 +1008,27 @@
       }).join(''));
       return;
     }
-    if (!cur) { put('lb', lbRows(ranking(true), null)); return; }
+    if (!cur) { put('lb', lbRows(list, null, 8)); return; }
     const mode = curMode(cur);
-    const answered = Object.keys((S.answered && S.answered[cur.id]) || {}).filter((tid) => TEAM_DEFS.some((t) => t.tid === tid));
+    const answered = new Set(Object.keys((S.answered && S.answered[cur.id]) || {}));
     let html;
     if (isTargeted(mode)) {
       const ico = mode === 'cat' ? I.cat : I.gavel;
-      if (!cur.target) {
-        html = `<div class="sc-banner">${ico}<span><b>${SPECIAL[mode]}!</b> ${mode === 'cat'
-          ? 'Ведущий выбирает, какой команде достанется вопрос.' : 'Торгуйтесь — отвечает команда, которая поставит больше.'}</span></div>`;
+      if (!cur.target && mode === 'cat') {
+        html = `<div class="sc-banner">${ico}<span><b>Кот в мешке!</b> Ведущий выбирает, кому достанется вопрос.</span></div>`;
+      } else if (!cur.target) {
+        const top = bidsOf(cur.id)[0];
+        html = `<div class="sc-banner">${ico}<span><b>Аукцион!</b> Ставки — в телефонах. ${top
+          ? `Больше всех: <b>${esc(playerName(top.uid))}</b> — ${top.v}`
+          : `Начальная ставка — ${QS[cur.id].value}.`}</span></div>`;
       } else {
-        const done = answered.includes(cur.target);
-        html = `<div class="sc-banner">${ico}<span>Отвечает команда <b>${esc(teamName(cur.target))}</b>${mode === 'auction' && cur.bet ? `, ставка ${esc(cur.bet)}` : ''}${done ? ' · ответ получен' : ''}</span></div>`;
+        html = `<div class="sc-banner">${ico}<span>Отвечает <b>${esc(playerName(cur.target))}</b>${mode === 'auction' && cur.bet ? `, ставка ${esc(cur.bet)}` : ''}${answered.has(cur.target) ? ' · ответ получен' : ''}</span></div>`;
       }
     } else {
-      const pool = activeTeams();
-      html = `<div class="sc-teams">${pool.map((t) => `<span class="sc-team t-${t.color}${answered.includes(t.tid) ? ' done' : ''}">${blob()}<span>${esc(t.name)}</span>${answered.includes(t.tid) ? I.check : ''}</span>`).join('')}</div>`;
+      const ids = playerIds();
+      const done = ids.filter((uid) => answered.has(uid)).length;
+      html = `<div class="sc-count"><b>${done}</b> из ${ids.length} ${plural(ids.length, 'ответил', 'ответили', 'ответили')}</div>
+        <div class="sc-teams${ids.length > 12 ? ' many' : ''}">${ids.map((uid) => `<span class="sc-team t-${pcolor(uid)}${answered.has(uid) ? ' done' : ''}">${blob()}<span>${esc(playerName(uid))}</span>${answered.has(uid) ? I.check : ''}</span>`).join('')}</div>`;
     }
     if (!cur.open && !(isTargeted(mode) && !cur.target)) html = `<div class="sc-closed">${I.lock}Приём ответов закрыт</div>` + html;
     put('status', html);
@@ -993,8 +1038,10 @@
   const ACTIONS = {
     rules: () => openRules(),
     leave: () => {
-      if (!window.confirm('Выйти из команды и выбрать другую? Баллы останутся у команды.')) return;
-      store.update({ [`players/${S.uid}`]: null }).catch(fail);
+      const p = S.players[S.uid];
+      if (!p || !window.confirm('Изменить имя? Баллы сохранятся.')) return;
+      S.prevName = p.name;
+      store.remove(`players/${S.uid}`).catch(fail);
     },
     copy: () => {
       const url = joinUrl();
@@ -1008,48 +1055,37 @@
     close: () => store.set('state/current/open', false).catch(fail),
     reopen: () => store.set('state/current/open', true).catch(fail),
     target: () => setTarget().catch(fail),
-    grade: (b) => grade(b.dataset.tid, Number(b.dataset.v)).catch(fail),
-    ungrade: (b) => { const cur = current(); if (cur) store.remove(`grades/${cur.id}/${b.dataset.tid}`).catch(fail); },
+    give: (b) => giveTo(b.dataset.uid, Number(b.dataset.v)).catch(fail),
+    grade: (b) => grade(b.dataset.uid, Number(b.dataset.v)).catch(fail),
+    ungrade: (b) => { const cur = current(); if (cur) store.remove(`grades/${cur.id}/${b.dataset.uid}`).catch(fail); },
     adj: (b) => {
-      const now = Number(S.grades.adj && S.grades.adj[b.dataset.tid]) || 0;
+      const now = Number(S.grades.adj && S.grades.adj[b.dataset.uid]) || 0;
       const v = now + Number(b.dataset.v);
-      store.set(`grades/adj/${b.dataset.tid}`, v === 0 ? null : v).catch(fail);
-    },
-    expand: (b) => {
-      const tid = b.dataset.tid;
-      if (S.openTeams.has(tid)) S.openTeams.delete(tid); else S.openTeams.add(tid);
-      changed();
-    },
-    rename: (b) => {
-      const tid = b.dataset.tid;
-      const def = TEAM_DEFS.find((t) => t.tid === tid);
-      const name = window.prompt('Название команды', teamName(tid));
-      if (name == null) return;
-      const clean = name.replace(/\s+/g, ' ').trim().slice(0, 40);
-      store.set(`teams/${tid}`, clean && clean !== def.name ? { name: clean } : null).catch(fail);
+      store.set(`grades/adj/${b.dataset.uid}`, v === 0 ? null : v).catch(fail);
     },
     kick: (b) => {
-      if (!window.confirm(`Удалить «${playerName(b.dataset.uid)}» из игры? Баллы останутся у команды.`)) return;
-      store.update({ [`players/${b.dataset.uid}`]: null }).catch(fail);
+      if (!window.confirm(`Убрать «${playerName(b.dataset.uid)}» из игры? Если он зайдёт снова с того же телефона, баллы вернутся.`)) return;
+      store.remove(`players/${b.dataset.uid}`).catch(fail);
     },
     end: () => { closeMenu(); store.update({ 'state/current': null, 'state/ended': true }).catch(fail); },
     resume: () => { closeMenu(); store.set('state/ended', null).catch(fail); },
     reset: () => {
       closeMenu();
-      if (!window.confirm('Начать новую игру? Игроки, ответы и баллы удалятся. Названия команд останутся.')) return;
-      store.update({ players: null, answers: null, answered: null, grades: null, state: null }).then(() => toast('Новая игра: игроки могут подключаться')).catch(fail);
+      if (!window.confirm('Начать новую игру? Игроки, ответы, ставки и баллы удалятся.')) return;
+      store.update({ players: null, answers: null, answered: null, grades: null, bids: null, state: null }).then(() => toast('Новая игра: игроки могут подключаться')).catch(fail);
     },
   };
   const FORMS = {
     reg: submitReg,
     answer: submitAnswer,
+    bid: submitBid,
     pin: submitPin,
     custom: (f) => {
       const v = Math.round(Number(f.v.value));
       if (f.v.value === '' || !Number.isFinite(v)) { toast('Введите число баллов'); return; }
       const cur = current();
       if (!cur) return;
-      store.set(`grades/${cur.id}/${f.dataset.tid}`, v).then(() => { f.v.value = ''; }).catch(fail);
+      store.set(`grades/${cur.id}/${f.dataset.uid}`, v).then(() => { f.v.value = ''; }).catch(fail);
     },
   };
   function closeMenu() { root.querySelectorAll('details.menu[open]').forEach((d) => d.removeAttribute('open')); }
@@ -1099,9 +1135,9 @@
       if (ROUTE === 'play') watchMine();
       changed();
     }, onErr('players'));
-    store.sub('teams', (v) => { S.teams = v || {}; changed(); }, onErr('teams'));
     store.sub('grades', (v) => { S.grades = v || {}; changed(); }, onErr('grades'));
     store.sub('answered', (v) => { S.answered = v || {}; changed(); }, onErr('answered'));
+    store.sub('bids', (v) => { S.bids = v || {}; changed(); }, onErr('bids'));
     let offTimer = 0;
     store.sub('.info/connected', (v) => {
       clearTimeout(offTimer);
