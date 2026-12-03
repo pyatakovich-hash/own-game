@@ -1141,7 +1141,7 @@
     export: () => { closeMenu(); exportAnswers(); },
     reset: () => {
       closeMenu();
-      if (!window.confirm('Начать новую игру? Игроки, ответы, ставки и баллы удалятся.')) return;
+      if (!window.confirm('Начать новую игру? Игроки, ответы, ставки и баллы удалятся безвозвратно. Если ответы нужны, сначала нажмите «Скачать ответы (CSV)».')) return;
       store.update({ players: null, answers: null, answered: null, grades: null, bids: null, state: null }).then(() => toast('Новая игра: игроки могут подключаться')).catch(fail);
     },
   };
