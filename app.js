@@ -815,6 +815,7 @@
     put('menu', `${st.ended
       ? `<button type="button" data-act="resume">${I.play}<span>Продолжить игру</span></button>`
       : `<button type="button" data-act="end">${I.trophy}<span>Завершить игру и показать рейтинг</span></button>`}
+      <button type="button" data-act="export">${I.download}<span>Скачать ответы (CSV)</span></button>
       <button type="button" class="danger" data-act="reset">${I.reset}<span>Новая игра…</span></button>`);
     if (!cur) {
       const playedN = Object.keys(st.played || {}).filter((id) => id !== 'final' && QS[id]).length;
@@ -910,6 +911,44 @@
     put('notyet', missing.length
       ? `<p class="muted small">${cur.open ? 'Ещё пишут' : 'Не ответили'}: ${missing.map((uid) => `<span class="chip">${pdot(uid)}${esc(playerName(uid))}</span>`).join(' ')}</p>`
       : (entries.length ? '' : `<p class="muted">${isTargeted(mode) && !cur.target ? (mode === 'auction' ? 'Сначала отдайте вопрос победителю торгов.' : 'Сначала выберите игрока.') : 'Ответов пока нет.'}</p>`));
+  }
+
+  // все ответы игры одной таблицей: открывается в Excel и Google Таблицах
+  function exportAnswers() {
+    const ans = S.answers || {};
+    const cell = (v) => {
+      let t = String(v == null ? '' : v);
+      if (/^[=+\-@\t\r]/.test(t)) t = "'" + t; // чтобы Excel не принял ответ за формулу
+      return '"' + t.replace(/"/g, '""') + '"';
+    };
+    const rows = [['Тема', 'Стоимость', 'Кейс', 'Игрок', 'Ответ', 'Ставка', 'Баллы', 'Время']];
+    for (const id of Object.keys(QS)) {
+      const q = QS[id];
+      const list = Object.entries(ans[id] || {}).filter(([, a]) => a && typeof a === 'object')
+        .map(([uid, a]) => ({ uid, a, name: (S.players[uid] && S.players[uid].name) || a.name || 'Игрок' }))
+        .sort((x, y) => x.name.localeCompare(y.name, 'ru'));
+      for (const { uid, a, name } of list) {
+        const g = S.grades[id] && S.grades[id][uid];
+        rows.push([q.cat, q.value || '', q.title, name, a.text, a.bet == null ? '' : a.bet, g == null ? '' : g,
+          typeof a.at === 'number' ? new Date(a.at).toLocaleString('ru-RU') : '']);
+      }
+    }
+    const count = rows.length - 1;
+    if (!count) { toast('Ответов пока нет'); return; }
+    const t = totals();
+    rows.push([], ['Итоговый рейтинг'], ['Место', 'Игрок', 'Баллы']);
+    ranking().forEach((r) => rows.push([r.place, r.name, t[r.uid] || 0]));
+    const csv = '\ufeff' + rows.map((r) => r.map(cell).join(';')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const link = document.createElement('a');
+    const d = new Date();
+    link.href = url;
+    const two = (n) => String(n).padStart(2, '0');
+    link.download = `svoya-igra-otvety-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => { link.remove(); URL.revokeObjectURL(url); }, 3000);
+    toast(`Скачано ответов: ${count}`);
   }
 
   async function openQuestion(id) {
@@ -1099,6 +1138,7 @@
     },
     end: () => { closeMenu(); store.update({ 'state/current': null, 'state/ended': true, 'state/rules': null }).catch(fail); },
     resume: () => { closeMenu(); store.set('state/ended', null).catch(fail); },
+    export: () => { closeMenu(); exportAnswers(); },
     reset: () => {
       closeMenu();
       if (!window.confirm('Начать новую игру? Игроки, ответы, ставки и баллы удалятся.')) return;
